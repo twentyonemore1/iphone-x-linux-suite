@@ -171,7 +171,7 @@ class ViewfinderWidget(QWidget):
         if self.image and not self.image.isNull():
             pix = QPixmap.fromImage(self.image).scaled(
                 w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
+                Qt.TransformationMode.FastTransformation,
             )
             x = (w - pix.width()) // 2
             y = (h - pix.height()) // 2
@@ -385,6 +385,9 @@ class CameraProWindow(QMainWindow):
         self.stream_proc = None
         self.stream_stop = threading.Event()
         self.latest_frame = None
+        self._pending_frame = None
+        self._pending_fps = 0.0
+        self._frame_lock = threading.Lock()
         self.rec_proc = None
         self.rec_start = None
         self.torch_on = False
@@ -410,10 +413,10 @@ class CameraProWindow(QMainWindow):
         self.btn_grid.setProperty("active", "true")
         self.btn_grid.clicked.connect(self.toggle_grid)
         hdr.addWidget(self.btn_grid)
-        btn_close = QPushButton("✕")
-        btn_close.setFixedWidth(36)
-        btn_close.setStyleSheet("background:#3f1221; border:1px solid #f43f5e; color:#fda4af;")
-        btn_close.clicked.connect(self.close)
+        btn_close = QPushButton("✕ EXIT")
+        btn_close.setMinimumSize(78, 38)
+        btn_close.setStyleSheet("background:#7f1d1d; border:2px solid #f43f5e; color:#ffffff; font-size:12px; font-weight:800;")
+        btn_close.clicked.connect(self.force_exit)
         hdr.addWidget(btn_close)
         lay.addLayout(hdr)
 
@@ -506,10 +509,14 @@ class CameraProWindow(QMainWindow):
         self.status_lbl.setStyleSheet("color:#94a3b8; font-size:10px;")
         lay.addWidget(self.status_lbl)
 
-        # Timers: accel horizon + recording clock
+        # Timers: accel horizon + recording clock + coalesced UI frame pump (prevents touch starvation)
         self.sensor_timer = QTimer(self)
         self.sensor_timer.timeout.connect(self.poll_sensors)
-        self.sensor_timer.start(120)
+        self.sensor_timer.start(150)
+
+        self.frame_timer = QTimer(self)
+        self.frame_timer.timeout.connect(self.pump_frame)
+        self.frame_timer.start(50)
 
         self.refresh_latest_thumb()
 
@@ -620,13 +627,10 @@ class CameraProWindow(QMainWindow):
         self.stream_stop.set()
         if self.stream_proc:
             try:
-                self.stream_proc.terminate()
-                self.stream_proc.wait(timeout=1.5)
+                self.stream_proc.kill()
+                self.stream_proc.wait(timeout=1.0)
             except Exception:
-                try:
-                    self.stream_proc.kill()
-                except Exception:
-                    pass
+                pass
             self.stream_proc = None
 
     def start_preview(self, cam):
@@ -639,14 +643,14 @@ class CameraProWindow(QMainWindow):
         t.start()
 
     def _preview_worker(self, cam):
-        pw, ph = 540, 720
-        vf = f"transpose=1,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
+        pw, ph = 360, 480
+        vf = f"fps=20,transpose=1,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
         if cam["role"] == "front":
-            vf = f"transpose=1,hflip,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
+            vf = f"fps=20,transpose=1,hflip,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
 
         cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-f", "v4l2", "-input_format", "nv12", "-video_size", "1280x720", "-framerate", "30",
+            "-f", "v4l2", "-input_format", "nv12", "-video_size", "640x480", "-framerate", "30",
             "-i", cam["dev"],
             "-vf", vf,
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
@@ -674,8 +678,10 @@ class CameraProWindow(QMainWindow):
                 frames = 0
                 t0 = now
             img = QImage(buf, pw, ph, pw * 3, QImage.Format.Format_RGB888).copy()
+            with self._frame_lock:
+                self._pending_frame = img
+                self._pending_fps = fps
             self.latest_frame = img
-            self.bridge.frame_ready.emit(img, fps)
 
         err = ""
         try:
@@ -686,6 +692,14 @@ class CameraProWindow(QMainWindow):
             self.bridge.status_changed.emit(
                 f"Stream stopped on {cam['dev']}" + (f": {err[:120]}" if err else "")
             )
+
+    def pump_frame(self):
+        with self._frame_lock:
+            img = self._pending_frame
+            fps = self._pending_fps
+            self._pending_frame = None
+        if img is not None:
+            self.vf.set_frame(img, fps)
 
     def on_frame(self, img: QImage, fps: float):
         self.vf.set_frame(img, fps)
@@ -789,10 +803,20 @@ class CameraProWindow(QMainWindow):
         if self.cams:
             self.start_preview(self.cams[self.cur_idx])
 
+    def force_exit(self):
+        self.stream_stop.set()
+        threading.Thread(target=lambda: set_torch_level(0), daemon=True).start()
+        for proc in (self.rec_proc, self.stream_proc):
+            if proc:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        QApplication.instance().quit()
+        threading.Timer(0.35, lambda: os._exit(0)).start()
+
     def closeEvent(self, event):
-        set_torch_level(0)
-        self.stop_record()
-        self.stop_preview()
+        self.force_exit()
         super().closeEvent(event)
 
 

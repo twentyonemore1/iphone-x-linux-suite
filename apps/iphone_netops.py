@@ -129,10 +129,10 @@ class NetOpsWindow(QMainWindow):
         t.setStyleSheet("color:#22d3ee; font-size:11px; font-weight:800;")
         hdr.addWidget(t)
         hdr.addStretch()
-        bx = QPushButton("✕")
-        bx.setFixedWidth(36)
-        bx.setStyleSheet("background:#3f1221; border:1px solid #f43f5e; color:#fda4af;")
-        bx.clicked.connect(self.close)
+        bx = QPushButton("✕ EXIT")
+        bx.setMinimumSize(78, 38)
+        bx.setStyleSheet("background:#7f1d1d; border:2px solid #f43f5e; color:#ffffff; font-size:12px; font-weight:800;")
+        bx.clicked.connect(self.force_exit)
         hdr.addWidget(bx)
         lay.addLayout(hdr)
 
@@ -454,8 +454,18 @@ class NetOpsWindow(QMainWindow):
     def on_bench_log(self, txt):
         self.bench_out.setPlainText(txt)
 
+    def force_exit(self):
+        if self.sniffer_proc:
+            try:
+                self.sniffer_proc.kill()
+            except Exception:
+                pass
+            self.sniffer_proc = None
+        QApplication.instance().quit()
+        threading.Timer(0.3, lambda: os._exit(0)).start()
+
     def closeEvent(self, event):
-        self.stop_sniffer()
+        self.force_exit()
         super().closeEvent(event)
 
 

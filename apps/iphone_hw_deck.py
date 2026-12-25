@@ -150,10 +150,10 @@ class HardwareDeckWindow(QMainWindow):
         t.setStyleSheet("color:#38bdf8; font-size:13px; font-weight:800;")
         hdr.addWidget(t)
         hdr.addStretch()
-        bx = QPushButton("✕")
-        bx.setFixedWidth(36)
-        bx.setStyleSheet("background:#3f1221; border:1px solid #f43f5e; color:#fda4af;")
-        bx.clicked.connect(self.close)
+        bx = QPushButton("✕ EXIT")
+        bx.setMinimumSize(78, 38)
+        bx.setStyleSheet("background:#7f1d1d; border:2px solid #f43f5e; color:#ffffff; font-size:12px; font-weight:800;")
+        bx.clicked.connect(self.force_exit)
         hdr.addWidget(bx)
         outer.addLayout(hdr)
 
@@ -395,9 +395,13 @@ class HardwareDeckWindow(QMainWindow):
             f"GPU / HEVC AVD   : {'✓ Mesa A11 + AVD' if has_avd else '• Checking'}"
         )
 
-    def closeEvent(self, event):
+    def force_exit(self):
         self.strobe_mode = 0
         hw_write("torch", "0")
+        QApplication.instance().quit()
+
+    def closeEvent(self, event):
+        self.force_exit()
         super().closeEvent(event)
 
 

@@ -351,10 +351,10 @@ class ArcadeWindow(QMainWindow):
         self.btn_sfx.setProperty("active", "true")
         self.btn_sfx.clicked.connect(self.toggle_sfx)
         hdr.addWidget(self.btn_sfx)
-        bx = QPushButton("✕")
-        bx.setFixedWidth(36)
-        bx.setStyleSheet("background:#3f1221; border:1px solid #f43f5e; color:#fda4af;")
-        bx.clicked.connect(self.close)
+        bx = QPushButton("✕ EXIT")
+        bx.setMinimumSize(78, 38)
+        bx.setStyleSheet("background:#7f1d1d; border:2px solid #f43f5e; color:#ffffff; font-size:12px; font-weight:800;")
+        bx.clicked.connect(self.force_exit)
         hdr.addWidget(bx)
         lay.addLayout(hdr)
 
@@ -381,6 +381,10 @@ class ArcadeWindow(QMainWindow):
             b.setProperty("active", "true" if i == idx else "false")
             b.style().unpolish(b)
             b.style().polish(b)
+
+    def force_exit(self):
+        QApplication.instance().quit()
+        threading.Timer(0.25, lambda: os._exit(0)).start()
 
     def toggle_sfx(self):
         self.canvas.sound_on = not self.canvas.sound_on

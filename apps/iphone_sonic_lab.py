@@ -257,10 +257,10 @@ class SonicLabWindow(QMainWindow):
         lbl.setStyleSheet("color:#22d3ee; font-size:12px; font-weight:800;")
         hdr.addWidget(lbl)
         hdr.addStretch()
-        b_x = QPushButton("✕")
-        b_x.setFixedWidth(36)
-        b_x.setStyleSheet("background:#3f1221; border:1px solid #f43f5e; color:#fda4af;")
-        b_x.clicked.connect(self.close)
+        b_x = QPushButton("✕ EXIT")
+        b_x.setMinimumSize(78, 38)
+        b_x.setStyleSheet("background:#7f1d1d; border:2px solid #f43f5e; color:#ffffff; font-size:12px; font-weight:800;")
+        b_x.clicked.connect(self.force_exit)
         hdr.addWidget(b_x)
         lay.addLayout(hdr)
 
@@ -539,14 +539,19 @@ class SonicLabWindow(QMainWindow):
     def on_spectrum(self, bars, wave, db, peak_hz):
         self.spec.update_data(bars, wave, db, peak_hz)
 
-    def closeEvent(self, event):
+    def force_exit(self):
         self.mic_stop.set()
         self.stop_station()
         if self.mic_proc:
             try:
-                self.mic_proc.terminate()
+                self.mic_proc.kill()
             except Exception:
                 pass
+        QApplication.instance().quit()
+        threading.Timer(0.3, lambda: os._exit(0)).start()
+
+    def closeEvent(self, event):
+        self.force_exit()
         super().closeEvent(event)
 
 
