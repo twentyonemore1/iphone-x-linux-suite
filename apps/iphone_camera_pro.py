@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
 PIC_DIR = os.path.expanduser("~/Pictures/iPhoneX-Cam")
 VID_DIR = os.path.expanduser("~/Videos/iPhoneX-Cam")
 TORCH_LED = "/sys/class/leds/white:flash"
+HIRES_SNAP = "/tmp/iphone_cam_hires.jpg"
 
 
 def discover_cameras():
@@ -665,6 +666,11 @@ class CameraProWindow(QMainWindow):
         self.vf.image = None
         self.vf.fps = 0.0
         self.stream_stop.clear()
+        try:
+            if os.path.exists(HIRES_SNAP):
+                os.remove(HIRES_SNAP)
+        except Exception:
+            pass
         self.vf.status_text = f"Opening {cam['name']} ({cam['dev']})..."
         self.vf.update()
         t = threading.Thread(target=self._preview_worker, args=(cam,), daemon=True)
@@ -672,16 +678,20 @@ class CameraProWindow(QMainWindow):
 
     def _preview_worker(self, cam):
         pw, ph = 360, 480
-        vf = f"fps=20,transpose=1,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
-        if cam["role"] == "front":
-            vf = f"fps=20,transpose=1,hflip,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
+        rot = "transpose=1,hflip" if cam["role"] == "front" else "transpose=1"
+        fc = (
+            f"[0:v]{rot},split=2[p][h];"
+            f"[p]fps=20,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24[pout];"
+            f"[h]fps=2[hout]"
+        )
 
         cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-f", "v4l2", "-input_format", "nv12", "-video_size", "640x480", "-framerate", "30",
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "v4l2", "-input_format", "nv12", "-video_size", "1600x1200", "-framerate", "24",
             "-i", cam["dev"],
-            "-vf", vf,
-            "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+            "-filter_complex", fc,
+            "-map", "[pout]", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+            "-map", "[hout]", "-f", "image2", "-update", "1", "-atomic_writing", "1", "-q:v", "2", HIRES_SNAP,
         ]
         frame_bytes = pw * ph * 3
 
@@ -776,21 +786,27 @@ class CameraProWindow(QMainWindow):
         self.refresh_latest_thumb()
 
     def take_photo(self):
-        if self.latest_frame is None:
+        img = None
+        if os.path.exists(HIRES_SNAP):
+            cand = QImage(HIRES_SNAP)
+            if not cand.isNull():
+                img = cand
+        if img is None:
+            img = self.latest_frame
+        if img is None:
             self.status_lbl.setText("No live frame to capture yet")
             return
         self.vf.trigger_shutter_flash()
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         role = self.cams[self.cur_idx]["role"] if self.cams else "cam"
         outp = os.path.join(PIC_DIR, f"IMG_{ts}_{role}.jpg")
-        img = self.latest_frame
         if self.vf.zoom > 1.01:
             iw, ih = img.width(), img.height()
             cw, ch = max(32, int(iw / self.vf.zoom)), max(32, int(ih / self.vf.zoom))
             img = img.copy((iw - cw) // 2, (ih - ch) // 2, cw, ch)
         img.save(outp, "JPG", 94)
         self.refresh_latest_thumb()
-        self.status_lbl.setText(f"Saved {os.path.basename(outp)}")
+        self.status_lbl.setText(f"Saved {os.path.basename(outp)} ({img.width()}x{img.height()})")
 
     def toggle_record(self):
         if self.rec_proc is None:
