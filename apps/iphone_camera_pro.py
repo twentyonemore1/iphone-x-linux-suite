@@ -129,6 +129,8 @@ class FrameBridge(QObject):
 
 
 class ViewfinderWidget(QWidget):
+    tapped = pyqtSignal(int, int)
+
     def __init__(self):
         super().__init__()
         self.image = None
@@ -136,10 +138,19 @@ class ViewfinderWidget(QWidget):
         self.show_level = True
         self.roll_deg = 0.0
         self.flash_alpha = 0
+        self.focus_pt = None
+        self.focus_alpha = 0
         self.status_text = "Initializing camera..."
         self.fps = 0.0
         self.rec_seconds = -1
         self.setMinimumHeight(420)
+
+    def mousePressEvent(self, event):
+        x, y = int(event.position().x()), int(event.position().y())
+        self.focus_pt = (x, y)
+        self.focus_alpha = 240
+        self.tapped.emit(x, y)
+        self.update()
 
     def set_frame(self, img: QImage, fps: float):
         self.image = img
@@ -205,6 +216,14 @@ class ViewfinderWidget(QWidget):
             p.fillRect(w - 110, 10, 100, 26, QColor(220, 38, 38, 215))
             p.setPen(QColor("#ffffff"))
             p.drawText(w - 100, 27, f"● REC {mins:02d}:{secs:02d}")
+
+        # Tap-to-focus reticle animation
+        if self.focus_alpha > 0 and self.focus_pt:
+            fx, fy = self.focus_pt
+            p.setPen(QPen(QColor(250, 204, 21, self.focus_alpha), 2))
+            p.drawRect(fx - 26, fy - 26, 52, 52)
+            self.focus_alpha = max(0, self.focus_alpha - 24)
+            QTimer.singleShot(45, self.update)
 
         # Shutter flash overlay
         if self.flash_alpha > 0:
@@ -281,6 +300,7 @@ class CameraProWindow(QMainWindow):
 
         # Viewfinder
         self.vf = ViewfinderWidget()
+        self.vf.tapped.connect(self.on_viewfinder_tap)
         lay.addWidget(self.vf, stretch=1)
 
         # Lens selector row
@@ -412,6 +432,26 @@ class CameraProWindow(QMainWindow):
         self.btn_torch.style().polish(self.btn_torch)
         if not ok and val > 0:
             self.status_lbl.setText("Torch LED /sys/class/leds/white:flash unavailable")
+
+    def on_viewfinder_tap(self, _x: int, _y: int):
+        if not self.cams:
+            return
+        dev = self.cams[self.cur_idx]["dev"]
+        if not self.af_auto:
+            self.af_auto = True
+            self.btn_af.setText("AF AUTO")
+            self.btn_af.setProperty("active", "true")
+            self.btn_af.style().unpolish(self.btn_af)
+            self.btn_af.style().polish(self.btn_af)
+            self.lbl_focus.setText("AUTO")
+        threading.Thread(
+            target=lambda: (
+                set_v4l2_ctrl(dev, "focus_automatic_continuous", 1),
+                set_v4l2_ctrl(dev, "auto_focus_start", 1),
+            ),
+            daemon=True,
+        ).start()
+        self.status_lbl.setText("Autofocus scanning (one-shot AF)...")
 
     def toggle_af(self):
         self.af_auto = not self.af_auto
