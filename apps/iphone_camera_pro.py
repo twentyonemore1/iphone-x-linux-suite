@@ -135,6 +135,7 @@ class ViewfinderWidget(QWidget):
     def __init__(self):
         super().__init__()
         self.image = None
+        self.zoom = 1.0
         self.show_grid = True
         self.show_level = True
         self.roll_deg = 0.0
@@ -169,7 +170,12 @@ class ViewfinderWidget(QWidget):
         p.fillRect(0, 0, w, h, QColor("#070b14"))
 
         if self.image and not self.image.isNull():
-            pix = QPixmap.fromImage(self.image).scaled(
+            src_img = self.image
+            if self.zoom > 1.01:
+                iw, ih = src_img.width(), src_img.height()
+                cw, ch = max(32, int(iw / self.zoom)), max(32, int(ih / self.zoom))
+                src_img = src_img.copy((iw - cw) // 2, (ih - ch) // 2, cw, ch)
+            pix = QPixmap.fromImage(src_img).scaled(
                 w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.FastTransformation,
             )
@@ -205,10 +211,11 @@ class ViewfinderWidget(QWidget):
             p.restore()
 
         # Top HUD pill
-        p.fillRect(10, 10, 148, 26, QColor(7, 11, 20, 175))
+        p.fillRect(10, 10, 200, 26, QColor(7, 11, 20, 180))
         p.setPen(QColor("#38bdf8"))
         p.setFont(QFont("JetBrainsMono Nerd Font", 9, QFont.Weight.Bold))
-        hud = f"H10ISP  {self.fps:4.1f} FPS" if self.fps > 0 else "H10ISP  STANDBY"
+        ztxt = f"{self.zoom:.0f}x" if abs(self.zoom - round(self.zoom)) < 0.05 else f"{self.zoom:.1f}x"
+        hud = f"H10ISP  {self.fps:4.1f} FPS  {ztxt}" if self.fps > 0 else f"H10ISP  STANDBY  {ztxt}"
         p.drawText(18, 27, hud)
 
         # REC badge
@@ -425,7 +432,7 @@ class CameraProWindow(QMainWindow):
         self.vf.tapped.connect(self.on_viewfinder_tap)
         lay.addWidget(self.vf, stretch=1)
 
-        # Lens selector row
+        # Lens & Zoom selector row
         lens_row = QHBoxLayout()
         self.lens_btns = []
         if self.cams:
@@ -438,6 +445,14 @@ class CameraProWindow(QMainWindow):
             lbl = QLabel("No V4L2 camera found — boot dev-d22-audio-cam")
             lbl.setStyleSheet("color:#fbbf24; font-size:10px;")
             lens_row.addWidget(lbl)
+        self.zoom_btns = []
+        for z in (1.0, 2.0, 3.0):
+            zb = QPushButton(f"{int(z)}x")
+            zb.setFixedWidth(44)
+            zb.setProperty("active", "true" if z == 1.0 else "false")
+            zb.clicked.connect(lambda _=False, zv=z: self.set_zoom(zv))
+            lens_row.addWidget(zb)
+            self.zoom_btns.append((z, zb))
         lay.addLayout(lens_row)
 
         # Torch + Focus strip
@@ -541,6 +556,15 @@ class CameraProWindow(QMainWindow):
         if self.rec_start is not None:
             self.vf.rec_seconds = int(time.time() - self.rec_start)
             self.vf.update()
+
+    def set_zoom(self, z: float):
+        self.vf.zoom = max(1.0, min(4.0, float(z)))
+        for zv, zb in self.zoom_btns:
+            zb.setProperty("active", "true" if abs(zv - self.vf.zoom) < 0.05 else "false")
+            zb.style().unpolish(zb)
+            zb.style().polish(zb)
+        self.vf.update()
+        self.status_lbl.setText(f"Zoom: {self.vf.zoom:.0f}x")
 
     def toggle_grid(self):
         self.vf.show_grid = not self.vf.show_grid
@@ -740,7 +764,12 @@ class CameraProWindow(QMainWindow):
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         role = self.cams[self.cur_idx]["role"] if self.cams else "cam"
         outp = os.path.join(PIC_DIR, f"IMG_{ts}_{role}.jpg")
-        self.latest_frame.save(outp, "JPG", 94)
+        img = self.latest_frame
+        if self.vf.zoom > 1.01:
+            iw, ih = img.width(), img.height()
+            cw, ch = max(32, int(iw / self.vf.zoom)), max(32, int(ih / self.vf.zoom))
+            img = img.copy((iw - cw) // 2, (ih - ch) // 2, cw, ch)
+        img.save(outp, "JPG", 94)
         self.refresh_latest_thumb()
         self.status_lbl.setText(f"Saved {os.path.basename(outp)}")
 
