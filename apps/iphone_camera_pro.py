@@ -326,8 +326,8 @@ class CameraProWindow(QMainWindow):
         self.btn_af.setProperty("active", "true")
         self.btn_af.clicked.connect(self.toggle_af)
         self.focus_slider = QSlider(Qt.Orientation.Horizontal)
-        self.focus_slider.setRange(0, 1023)
-        self.focus_slider.setValue(512)
+        self.focus_slider.setRange(0, 255)
+        self.focus_slider.setValue(128)
         self.focus_slider.valueChanged.connect(self.on_focus_slider)
         self.lbl_focus = QLabel("AUTO")
         self.lbl_focus.setFixedWidth(34)
@@ -422,6 +422,8 @@ class CameraProWindow(QMainWindow):
         if self.cams:
             dev = self.cams[self.cur_idx]["dev"]
             set_v4l2_ctrl(dev, "focus_automatic_continuous", 1 if self.af_auto else 0)
+            if self.af_auto:
+                set_v4l2_ctrl(dev, "auto_focus_start", 1)
             self.lbl_focus.setText("AUTO" if self.af_auto else str(self.focus_slider.value()))
 
     def on_focus_slider(self, val: int):
