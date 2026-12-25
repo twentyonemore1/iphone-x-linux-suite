@@ -15,10 +15,11 @@ import threading
 import time
 from datetime import datetime
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject
-from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal, QObject
+from PyQt6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -232,6 +233,124 @@ class ViewfinderWidget(QWidget):
             QTimer.singleShot(30, self.update)
 
 
+class GalleryDialog(QDialog):
+    """Built-in touch-first OLED photo gallery for ~/Pictures/iPhoneX-Cam."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("iPhone X Photo Gallery")
+        self.setStyleSheet("""
+            QDialog, QWidget { background: #070b14; color: #e2e8f0; font-family: 'JetBrainsMono Nerd Font', monospace; }
+            QPushButton {
+                background: #111a2e; color: #e2e8f0; border: 1px solid #1e3a5f;
+                border-radius: 10px; padding: 10px 10px; font-weight: 700; font-size: 11px;
+            }
+            QPushButton:pressed { background: #0284c7; }
+        """)
+        self.photos = []
+        self.idx = 0
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        self.title_lbl = QLabel("GALLERY")
+        self.title_lbl.setStyleSheet("color:#38bdf8; font-size:12px; font-weight:800;")
+        hdr.addWidget(self.title_lbl)
+        hdr.addStretch()
+        b_close = QPushButton("✕ BACK")
+        b_close.setStyleSheet("background:#1e293b; border:1px solid #38bdf8; color:#f8fafc; padding:6px 12px;")
+        b_close.clicked.connect(self.accept)
+        hdr.addWidget(b_close)
+        lay.addLayout(hdr)
+
+        self.img_lbl = QLabel("No photos saved yet.")
+        self.img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.img_lbl.setStyleSheet("background:#040710; border:1px solid #1e293b; border-radius:10px; color:#94a3b8;")
+        self.img_lbl.setMinimumHeight(460)
+        lay.addWidget(self.img_lbl, stretch=1)
+
+        self.meta_lbl = QLabel("")
+        self.meta_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.meta_lbl.setStyleSheet("color:#94a3b8; font-size:10px;")
+        lay.addWidget(self.meta_lbl)
+
+        nav = QHBoxLayout()
+        self.btn_prev = QPushButton("◀ PREV")
+        self.btn_prev.clicked.connect(lambda: self.step(-1))
+        self.btn_del = QPushButton("🗑 DELETE")
+        self.btn_del.setStyleSheet("background:#3f1221; border:1px solid #ef4444; color:#fecaca;")
+        self.btn_del.clicked.connect(self.delete_current)
+        self.btn_next = QPushButton("NEXT ▶")
+        self.btn_next.clicked.connect(lambda: self.step(1))
+        nav.addWidget(self.btn_prev)
+        nav.addWidget(self.btn_del)
+        nav.addWidget(self.btn_next)
+        lay.addLayout(nav)
+
+        self.reload_photos()
+
+    def reload_photos(self):
+        self.photos = sorted(
+            glob.glob(os.path.join(PIC_DIR, "*.jpg")) + glob.glob(os.path.join(PIC_DIR, "*.png")),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        self.idx = min(self.idx, max(0, len(self.photos) - 1))
+        self.render_current()
+
+    def render_current(self):
+        if not self.photos:
+            self.title_lbl.setText("GALLERY (0)")
+            self.img_lbl.setPixmap(QPixmap())
+            self.img_lbl.setText("No photos in ~/Pictures/iPhoneX-Cam")
+            self.meta_lbl.setText("")
+            self.btn_prev.setEnabled(False)
+            self.btn_next.setEnabled(False)
+            self.btn_del.setEnabled(False)
+            return
+        path = self.photos[self.idx]
+        pix = QPixmap(path)
+        self.title_lbl.setText(f"GALLERY  {self.idx + 1} / {len(self.photos)}")
+        if not pix.isNull():
+            target = self.img_lbl.size()
+            tw = max(320, target.width() - 8)
+            th = max(440, target.height() - 8)
+            self.img_lbl.setPixmap(
+                pix.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+            sz_kb = os.path.getsize(path) // 1024
+            self.meta_lbl.setText(f"{os.path.basename(path)}  ·  {pix.width()}x{pix.height()}  ·  {sz_kb} KB")
+        else:
+            self.img_lbl.setText(f"Unable to read {os.path.basename(path)}")
+            self.meta_lbl.setText("")
+        self.btn_prev.setEnabled(self.idx > 0)
+        self.btn_next.setEnabled(self.idx < len(self.photos) - 1)
+        self.btn_del.setEnabled(True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.photos:
+            self.render_current()
+
+    def step(self, delta: int):
+        if not self.photos:
+            return
+        self.idx = max(0, min(len(self.photos) - 1, self.idx + delta))
+        self.render_current()
+
+    def delete_current(self):
+        if not self.photos:
+            return
+        path = self.photos[self.idx]
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        self.reload_photos()
+
+
 class CameraProWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -359,11 +478,15 @@ class CameraProWindow(QMainWindow):
 
         # Shutter bar
         shut_row = QHBoxLayout()
-        self.thumb_lbl = QLabel("GALLERY")
-        self.thumb_lbl.setFixedSize(56, 48)
-        self.thumb_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumb_lbl.setStyleSheet("background:#111a2e; border:1px solid #334155; border-radius:8px; font-size:9px; color:#94a3b8;")
-        shut_row.addWidget(self.thumb_lbl)
+        self.thumb_btn = QPushButton("GALLERY")
+        self.thumb_btn.setFixedSize(58, 50)
+        self.thumb_btn.setIconSize(QSize(54, 46))
+        self.thumb_btn.setStyleSheet(
+            "background:#111a2e; border:1px solid #38bdf8; border-radius:8px; "
+            "padding:0px; font-size:9px; color:#94a3b8;"
+        )
+        self.thumb_btn.clicked.connect(self.open_gallery)
+        shut_row.addWidget(self.thumb_btn)
         shut_row.addStretch()
 
         self.btn_shutter = QPushButton("●")
@@ -387,6 +510,8 @@ class CameraProWindow(QMainWindow):
         self.sensor_timer = QTimer(self)
         self.sensor_timer.timeout.connect(self.poll_sensors)
         self.sensor_timer.start(120)
+
+        self.refresh_latest_thumb()
 
         if self.cams:
             self.select_camera(0)
@@ -506,6 +631,7 @@ class CameraProWindow(QMainWindow):
 
     def start_preview(self, cam):
         self.stop_preview()
+        time.sleep(0.25)
         self.stream_stop.clear()
         self.vf.status_text = f"Opening {cam['name']} ({cam['dev']})..."
         self.vf.update()
@@ -516,7 +642,7 @@ class CameraProWindow(QMainWindow):
         pw, ph = 540, 720
         vf = f"transpose=1,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
         if cam["role"] == "front":
-            vf = f"transpose=2,hflip,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
+            vf = f"transpose=1,hflip,scale={pw}:{ph}:force_original_aspect_ratio=increase,crop={pw}:{ph},format=rgb24"
 
         cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -569,6 +695,29 @@ class CameraProWindow(QMainWindow):
         self.status_lbl.setText(msg)
         self.vf.update()
 
+    def refresh_latest_thumb(self):
+        photos = sorted(
+            glob.glob(os.path.join(PIC_DIR, "*.jpg")) + glob.glob(os.path.join(PIC_DIR, "*.png")),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        if photos:
+            pix = QPixmap(photos[0])
+            if not pix.isNull():
+                self.thumb_btn.setText("")
+                self.thumb_btn.setIcon(
+                    QIcon(pix.scaled(54, 46, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation))
+                )
+                return
+        self.thumb_btn.setIcon(QIcon())
+        self.thumb_btn.setText("GALLERY")
+
+    def open_gallery(self):
+        dlg = GalleryDialog(self)
+        dlg.resize(self.size())
+        dlg.exec()
+        self.refresh_latest_thumb()
+
     def take_photo(self):
         if self.latest_frame is None:
             self.status_lbl.setText("No live frame to capture yet")
@@ -578,12 +727,7 @@ class CameraProWindow(QMainWindow):
         role = self.cams[self.cur_idx]["role"] if self.cams else "cam"
         outp = os.path.join(PIC_DIR, f"IMG_{ts}_{role}.jpg")
         self.latest_frame.save(outp, "JPG", 94)
-        self.thumb_lbl.setPixmap(
-            QPixmap.fromImage(self.latest_frame).scaled(
-                54, 46, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
+        self.refresh_latest_thumb()
         self.status_lbl.setText(f"Saved {os.path.basename(outp)}")
 
     def toggle_record(self):
@@ -600,7 +744,7 @@ class CameraProWindow(QMainWindow):
         self.stop_preview()
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         outp = os.path.join(VID_DIR, f"VID_{ts}_{cam['role']}.mp4")
-        rot = "transpose=2,hflip" if cam["role"] == "front" else "transpose=1"
+        rot = "transpose=1,hflip" if cam["role"] == "front" else "transpose=1"
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-f", "v4l2", "-input_format", "nv12", "-video_size", "1920x1080", "-framerate", "30",
