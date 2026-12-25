@@ -659,7 +659,11 @@ class CameraProWindow(QMainWindow):
 
     def start_preview(self, cam):
         self.stop_preview()
-        time.sleep(0.25)
+        self.latest_frame = None
+        with self._frame_lock:
+            self._pending_frame = None
+        self.vf.image = None
+        self.vf.fps = 0.0
         self.stream_stop.clear()
         self.vf.status_text = f"Opening {cam['name']} ({cam['dev']})..."
         self.vf.update()
@@ -679,40 +683,55 @@ class CameraProWindow(QMainWindow):
             "-vf", vf,
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ]
-        try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.stream_proc = proc
-        except Exception as e:
-            self.bridge.status_changed.emit(f"Failed to start ffmpeg: {e}")
-            return
-
         frame_bytes = pw * ph * 3
-        frames = 0
-        t0 = time.monotonic()
-        fps = 0.0
 
-        while not self.stream_stop.is_set():
-            buf = proc.stdout.read(frame_bytes)
-            if not buf or len(buf) < frame_bytes:
+        # Retry briefly if H10ISP is still releasing the previous camera channel
+        for attempt in range(4):
+            if self.stream_stop.is_set():
+                return
+            if attempt > 0:
+                time.sleep(0.5)
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.stream_proc = proc
+            except Exception as e:
+                self.bridge.status_changed.emit(f"Failed to start ffmpeg: {e}")
+                return
+
+            frames = 0
+            t0 = time.monotonic()
+            fps = 0.0
+
+            while not self.stream_stop.is_set():
+                buf = proc.stdout.read(frame_bytes)
+                if not buf or len(buf) < frame_bytes:
+                    break
+                frames += 1
+                now = time.monotonic()
+                if now - t0 >= 0.5:
+                    fps = frames / (now - t0)
+                    frames = 0
+                    t0 = now
+                img = QImage(buf, pw, ph, pw * 3, QImage.Format.Format_RGB888).copy()
+                with self._frame_lock:
+                    self._pending_frame = img
+                    self._pending_fps = fps
+                self.latest_frame = img
+
+            if frames > 0 or self.stream_stop.is_set():
                 break
-            frames += 1
-            now = time.monotonic()
-            if now - t0 >= 0.5:
-                fps = frames / (now - t0)
-                frames = 0
-                t0 = now
-            img = QImage(buf, pw, ph, pw * 3, QImage.Format.Format_RGB888).copy()
-            with self._frame_lock:
-                self._pending_frame = img
-                self._pending_fps = fps
-            self.latest_frame = img
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
 
         err = ""
         try:
             err = proc.stderr.read().decode("utf-8", "ignore").strip()
         except Exception:
             pass
-        if not self.stream_stop.is_set():
+        if not self.stream_stop.is_set() and frames == 0:
             self.bridge.status_changed.emit(
                 f"Stream stopped on {cam['dev']}" + (f": {err[:120]}" if err else "")
             )
